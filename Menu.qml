@@ -5,6 +5,7 @@ import QtQuick
 import qs.Commons
 import qs.Ui
 import "MenuModel.js" as MenuModel
+import "Calc.js" as Calc
 
 Item {
   id: root
@@ -64,6 +65,11 @@ Item {
   property bool rowsLoaded: false
   property string activeMenu: "root"
   property string filterText: ""
+
+  // Caret offset into filterText, in characters. The search box is a
+  // hand-rolled field rather than a TextInput, so the cursor is ours to keep.
+  property int caret: 0
+  onFilterTextChanged: if (root.caret > root.filterText.length) root.caret = root.filterText.length
   property int selectedIndex: 0
   property bool cursorActive: false
   property int requestSerial: 0
@@ -507,6 +513,29 @@ Item {
     return MenuModel.displayRow(root.items, root.itemOrder, root.checkedResults, entry, detail, score, section)
   }
 
+  // Spotlight-style inline answer. A search that parses as arithmetic gets its
+  // result pinned above the matches; Enter copies the number and closes the
+  // menu, like any other action row.
+  function calcRow(result, expression) {
+    return {
+      itemId: "calc.result",
+      kind: "action",
+      icon: "\uf1ec",
+      iconFont: "",
+      appIcon: "",
+      appId: "",
+      label: result.text,
+      target: "",
+      detail: expression + "  ·  Enter copies",
+      path: "",
+      childCount: 0,
+      action: "printf '%s' " + Util.shellQuote(result.text) + " | wl-copy",
+      provider: "",
+      score: 0,
+      section: ""
+    }
+  }
+
   function rebuildDmenuDisplay() {
     displayModel.clear()
     root.searchDivider = false
@@ -627,6 +656,9 @@ Item {
       }
     }
 
+    var calc = query ? Calc.evaluate(query) : null
+    if (calc) rows = [root.calcRow(calc, query)].concat(rows)
+
     for (var k = 0; k < rows.length; k++) displayModel.append(rows[k])
     layoutSerial += 1
 
@@ -674,14 +706,34 @@ Item {
     revealCursor()
   }
 
-  function setFilter(nextFilter) {
+  function setFilter(nextFilter, nextCaret) {
     panel.freezeCardTop()
     root.filterText = nextFilter
+    root.caret = nextCaret === undefined ? nextFilter.length : Math.max(0, Math.min(nextCaret, nextFilter.length))
     root.selectedIndex = 0
     root.cursorActive = root.mode !== "input"
     root.disarmPointer()
     if (!root.dmenuActive && root.filterText.trim()) root.loadProvidersForSearch()
     root.rebuildDisplay()
+  }
+
+  // Util.editedFilter edits the tail of the query; with a caret every edit
+  // happens at it instead. Same three gestures, relocated.
+  function editFilterAt(event) {
+    if (event.key === Qt.Key_U) return { text: "", caret: 0 }   // Ctrl+U: clear
+
+    var head = root.filterText.slice(0, root.caret)
+    if (event.modifiers & Qt.ControlModifier)                   // Ctrl+Backspace: word
+      head = head.replace(/\s+$/, "").replace(/\S+$/, "")
+    else
+      head = head.slice(0, -1)                                  // Backspace: character
+
+    return { text: head + root.filterText.slice(root.caret), caret: head.length }
+  }
+
+  function insertAtCaret(text) {
+    var at = root.caret
+    root.setFilter(root.filterText.slice(0, at) + text + root.filterText.slice(at), at + text.length)
   }
 
   function setActiveMenu(id, pushHistory, fromPointer) {
@@ -1079,17 +1131,36 @@ Item {
           }
 
           if (event.key === Qt.Key_Delete) {
-            root.requestDeleteSelected()
+            // Forward-delete inside the query. Only past its end does Delete
+            // still mean "uninstall the selected app".
+            if (root.caret < root.filterText.length) root.setFilter(root.filterText.slice(0, root.caret) + root.filterText.slice(root.caret + 1), root.caret)
+            else root.requestDeleteSelected()
             event.accepted = true
           } else if (event.key === Qt.Key_Escape) {
             if (root.filterText) root.setFilter("")
             else root.cancel()
             event.accepted = true
-          } else if (Util.editsFilter(event, root.filterText)) {
-            root.setFilter(Util.editedFilter(event, root.filterText))
+          } else if (root.filterText && (event.key === Qt.Key_Home || (event.key === Qt.Key_A && event.modifiers === Qt.ControlModifier))) {
+            root.caret = 0
             event.accepted = true
-          } else if ((event.key === Qt.Key_Backspace || event.key === Qt.Key_Left) && !root.filterText) {
+          } else if (root.filterText && (event.key === Qt.Key_End || (event.key === Qt.Key_E && event.modifiers === Qt.ControlModifier))) {
+            root.caret = root.filterText.length
+            event.accepted = true
+          } else if (Util.editsFilter(event, root.filterText)) {
+            var edit = root.editFilterAt(event)
+            root.setFilter(edit.text, edit.caret)
+            event.accepted = true
+          } else if (event.key === Qt.Key_Backspace && !root.filterText) {
             root.goBack()
+            event.accepted = true
+          } else if (event.key === Qt.Key_Left) {
+            // Walking off the front of the query is the old "Left goes back"
+            // gesture — an empty query is nothing but its own front.
+            if (root.caret > 0) root.caret -= 1
+            else root.goBack()
+            event.accepted = true
+          } else if (event.key === Qt.Key_Right && root.caret < root.filterText.length) {
+            root.caret += 1
             event.accepted = true
           } else if (event.key === Qt.Key_Up) {
             root.select(-1)
@@ -1111,7 +1182,7 @@ Item {
             else if (displayModel.count > 0) root.cursorActive = true
             event.accepted = true
           } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127 && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.ShiftModifier)) {
-            root.setFilter(root.filterText + event.text)
+            root.insertAtCaret(event.text)
             event.accepted = true
           }
         }
@@ -1151,6 +1222,7 @@ Item {
           color: "transparent"
 
           Text {
+            id: searchText
             textFormat: Text.PlainText
             anchors.left: parent.left
             anchors.right: parent.right
@@ -1161,6 +1233,44 @@ Item {
             font.family: root.fontFamily
             font.pixelSize: Style.font.heading
             elide: Text.ElideRight
+          }
+
+          // The caret rides on the measured width of the text before it. The
+          // query is short enough that the field never elides in practice, but
+          // clamp anyway so a long one parks the caret at the edge instead of
+          // outside the card.
+          TextMetrics {
+            id: caretMetrics
+            font: searchText.font
+            text: root.filterText.slice(0, root.caret)
+          }
+
+          Rectangle {
+            id: caretBar
+
+            visible: root.filterText.length > 0 || root.mode === "input"
+            width: Math.max(1, Math.round(searchText.font.pixelSize / 11))
+            height: Math.round(searchText.font.pixelSize * 1.25)
+            radius: width
+            color: root.foreground
+            anchors.verticalCenter: parent.verticalCenter
+            x: searchText.x + Math.min(caretMetrics.advanceWidth, Math.max(0, searchText.width - width))
+
+            Timer {
+              id: caretBlink
+              interval: 550
+              repeat: true
+              running: caretBar.visible
+              onTriggered: caretBar.opacity = caretBar.opacity < 0.5 ? 1 : 0
+            }
+
+            // Any edit or move makes the caret solid again, so it is never
+            // mid-blink at the moment you go looking for it.
+            Connections {
+              target: root
+              function onCaretChanged() { caretBar.opacity = 1; caretBlink.restart() }
+              function onFilterTextChanged() { caretBar.opacity = 1; caretBlink.restart() }
+            }
           }
 
         }

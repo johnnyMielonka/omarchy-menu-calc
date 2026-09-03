@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "ricardosuman.menu-calc",
+  "name": "Menu Calc",
+  "version": "1.0.0",
+  "author": "ricardosuman",
+  "license": "MIT",
+  "description": "The Omarchy menu with a Spotlight-style inline calculator and an editing caret in the search field.",
+  "kinds": [
+    "menu",
+    "bar-widget"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "menu": "Menu.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Menu Calc",
+    "description": "Launches the Omarchy menu",
+    "category": "Compositor",
+    "allowMultiple": false
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.menu"
+  }
+}
