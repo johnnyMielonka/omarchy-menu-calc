@@ -35,7 +35,7 @@ The same box converts them. `<amount> <unit> to <unit>`, with `in` working
 wherever `to` does:
 
 ```
-100 usd to eur     →  92,42 EUR
+100 usd to eur     →  92.42 EUR
 1 km in mi         →  0.6214 mi
 100 c to f         →  212 °F
 1 tib to gib       →  1024 GiB
@@ -50,6 +50,10 @@ A few things worth knowing:
 - Units resolve from context. `m` is metres before `ft` and minutes before `s`,
   so `5 m in ft` is distance and `5 m in s` is time.
 - Ambiguity that can't be resolved that way gets no answer, not a guess.
+- Commas are refused here too, for the same reason: `100,50 usd` and `1,5 m`
+  get no answer rather than a guess between decimal point and thousands mark.
+- `gal`, `qt`, `pt` and `cup` are US liquid measures, so `1 gal` is 3.785 l,
+  not the imperial 4.546 l.
 - `1 km in ml` is shown, greyed out, saying the two measure different things.
   Mixing up your units is common enough that silence would just look broken.
 - Temperature is converted properly, offsets included. `0 c to f` is `32 °F`,
@@ -60,20 +64,10 @@ The first currency lookup of the day fetches the rates and caches them in
 `~/.cache/omarchy-menu-calc/rates.json`. One request per day, and if the fetch
 fails the cached numbers keep answering until it works.
 
-## A cursor, while I was in there
-
-The search box had no cursor. Mistype one digit in a long sum and your only way
-out was deleting everything back to it. Now there's a blinking caret you can
-move:
-
-- `←` `→` move it; `Home` / `Ctrl+A` and `End` / `Ctrl+E` jump to the ends
-- `Backspace` and `Delete` cut on either side of it; `Ctrl+Backspace` takes a word
-- `Ctrl+U` clears
-
-The arrow keys already meant something in this menu, and they still do. You
-only get the cursor in the middle of what you typed. `←` at the very start
-still goes back a level, `→` at the very end still opens the highlighted
-submenu.
+The rates are the ECB's, and the ECB publishes them once per working day at
+about 16:00 CET. So a lookup on Monday morning answers with Friday's rates, and
+the date on the row is the one the numbers actually came from. It's the feed's
+date, not today's, on purpose: there are no Monday rates yet to claim.
 
 ## Install
 

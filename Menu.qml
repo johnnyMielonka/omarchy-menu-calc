@@ -64,6 +64,13 @@ Item {
   // ever return the numbers we already hold. A missing or stale snapshot is
   // fetched in the background; the cached value keeps answering meanwhile.
   property var rates: ({})
+  property bool ratesLoaded: false
+  // True while the GET is in flight, so a failed fetch can stop saying
+  // "Fetching…".
+  property bool ratesFetching: false
+  // The cache read is a local file; typing faster than that must not start a
+  // network request the read is about to make unnecessary.
+  property bool ratesRead: false
   property string ratesDate: ""
   property double ratesFetchedAt: 0
   property double ratesAttemptedAt: 0
@@ -90,6 +97,9 @@ Item {
     // hand-written rates.json keeps working.
     var feed = data.feed && data.feed.rates ? data.feed : data
     if (!feed.rates) return false
+    // The map below is USD-based; a feed quoted in another base would
+    // otherwise be read as if it were USD.
+    if (feed.base && String(feed.base).toUpperCase() !== "USD") return false
     var fetchedAt = Number(data.fetchedAt || 0)
     // A slow read must never overwrite a fresher snapshot.
     if (root.ratesDate && String(feed.date || "") < root.ratesDate) return false
@@ -97,39 +107,58 @@ Item {
     var map = ({ "USD": 1 })
     for (var code in feed.rates) {
       var value = Number(feed.rates[code])
-      if (isFinite(value)) map[String(code).toUpperCase()] = value
+      // A code is either quoted with a usable rate or treated as absent, so a
+      // corrupt entry can never leave a row pending forever.
+      if (isFinite(value) && value > 0) map[String(code).toUpperCase()] = value
     }
     root.rates = map
+    root.ratesLoaded = true
     root.ratesDate = String(feed.date || "")
     if (fetchedAt) root.ratesFetchedAt = fetchedAt
     return true
   }
 
   function ensureRates() {
+    if (!root.ratesRead) return
     if (root.ratesFresh()) return
     // A failed fetch retries in half an hour rather than on every keystroke.
     if (Date.now() - root.ratesAttemptedAt < 30 * 60 * 1000) return
     root.ratesAttemptedAt = Date.now()
+    root.ratesFetching = true
     ratesFetchProc.running = true
   }
 
   function currencyRow(money) {
     var rate = Rates.crossRate(root.rates, money.from, money.to)
-    var pending = rate === null
+    // Why there is no answer, if there isn't one. Anything unhandled here
+    // leaves the row stuck on "Fetching" forever, so every way of having no
+    // rate gets a name:
+    //   pending     — the cache read, or the request it started, is running
+    //   missing     — the feed is loaded and doesn't quote one of the codes
+    //   unavailable — nothing in flight, and nothing usable cached
+    var state = rate !== null ? "ok" : (!root.ratesRead || root.ratesFetching) ? "pending" : (root.ratesLoaded ? "missing" : "unavailable")
+    var missing = state === "missing" ? Rates.missingCode(root.rates, money.from, money.to) : ""
+    var blocked = state !== "ok"
     return {
       itemId: "currency.result",
-      disabled: pending,
+      disabled: blocked,
       kind: "action",
       icon: "\uf155",
       iconFont: "",
       appIcon: "",
       appId: "",
-      label: pending ? "Fetching exchange rates…" : Rates.formatAmount(money.amount * rate, money.to),
+      label: state === "ok" ? Rates.formatAmount(money.amount * rate, money.to)
+        : state === "pending" ? "Fetching exchange rates…"
+        : state === "missing" ? "No rate for " + missing
+        : "Exchange rates unavailable",
       target: "",
-      detail: pending ? "fetching rates…" : "ECB · " + root.ratesDate,
+      detail: state === "ok" ? "ECB · " + root.ratesDate
+        : state === "pending" ? "fetching rates…"
+        : state === "missing" ? missing + " is not in the ECB feed"
+        : "no cached rates yet, retrying in a few minutes",
       path: "",
       childCount: 0,
-      action: pending ? "" : "printf '%s' " + Util.shellQuote(Rates.plain(money.amount * rate, money.to)) + " | wl-copy",
+      action: blocked ? "" : "printf '%s' " + Util.shellQuote(Rates.plain(money.amount * rate, money.to)) + " | wl-copy",
       provider: "",
       score: 0,
       section: ""
@@ -1361,6 +1390,10 @@ Item {
     onExited: {
       if (ratesReadProc.collected) root.applyRates(ratesReadProc.collected)
       ratesReadProc.collected = ""
+      root.ratesRead = true
+      // Typing while the cache was being read left the row pending; resolve it
+      // now instead of asking for another keystroke.
+      if (root.filterText.trim()) root.rebuildDisplay()
     }
   }
 
@@ -1372,13 +1405,15 @@ Item {
     command: ["sh", "-c",
       "mkdir -p \"$(dirname \"$1\")\" && " +
       "curl -sf --max-time 8 'https://api.frankfurter.dev/v1/latest?base=USD' -o \"$1.part\" && " +
-      "printf '{\"fetchedAt\":%s,\"feed\":%s}' \"$(date +%s)000\" \"$(cat \"$1.part\")\" > \"$1\" && " +
+      "printf '{\"fetchedAt\":%s,\"feed\":%s}\\n' \"$(date +%s)000\" \"$(cat \"$1.part\")\" > \"$1.tmp\" && " +
+      "mv -f \"$1.tmp\" \"$1\" && " +
       "rm -f \"$1.part\" && cat \"$1\"",
       "sh", root.ratesCachePath]
     stdout: SplitParser {
       onRead: function(data) { ratesFetchProc.collected += data + "\n" }
     }
     onExited: {
+      root.ratesFetching = false
       if (ratesFetchProc.collected) root.applyRates(ratesFetchProc.collected)
       ratesFetchProc.collected = ""
       // Turn the pending row into the answer without another keystroke.

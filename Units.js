@@ -110,7 +110,11 @@ function candidates(token) {
 }
 
 function parseAmount(text) {
-  var cleaned = String(text || "").replace(/[,\u2009]/g, "")
+  var cleaned = String(text || "").replace(/\u2009/g, "")
+  // A comma is a decimal point in half of Europe and a thousands separator in
+  // the other half. Neither reading is safe, so the amount is refused, exactly
+  // as the currency converter and the calculator refuse it.
+  if (cleaned.indexOf(",") !== -1) return null
   var value = Number(cleaned)
   return isFinite(value) ? value : null
 }
@@ -184,6 +188,21 @@ function decimalsFor(value, dim) {
   return 6
 }
 
+// "9.095e-13", without the trailing zeros toExponential pads in: "1e-9" rather
+// than "1.000e-9".
+function scientific(number) {
+  return number.toExponential(3).replace(/\.?0+e/, "e")
+}
+
+// The ladder above floors at six decimals, and "1 b to tib" is 9.09e-13: the
+// difference between a real answer and a printed zero, so anything that small
+// is shown in scientific notation instead of being rounded away.
+function fixedString(value, dim) {
+  var number = Number(value)
+  if (number !== 0 && Math.abs(number) < 1e-6) return scientific(number)
+  return trimZeros(number.toFixed(decimalsFor(number, dim)))
+}
+
 function groupThousands(fixed) {
   var negative = fixed.charAt(0) === "-"
   var body = negative ? fixed.substring(1) : fixed
@@ -211,13 +230,12 @@ function displayUnit(dim, unit) {
 }
 
 function formatValue(value, unit, dim) {
-  var fixed = trimZeros(Number(value).toFixed(decimalsFor(value, dim)))
-  return groupThousands(fixed) + " " + displayUnit(dim, unit)
+  return groupThousands(fixedString(value, dim)) + " " + displayUnit(dim, unit)
 }
 
 // Ungrouped digits for the clipboard, with dot decimals.
 function plain(value, dim) {
-  return trimZeros(Number(value).toFixed(decimalsFor(value, dim)))
+  return fixedString(value, dim)
 }
 
 // "1 km = 0.62 mi" — makes the row self-explanatory without extra chrome.
@@ -226,6 +244,5 @@ function rateLine(result) {
   // the opposite of helpful. Say what's actually going on instead.
   if (result.dim === "temperature") return "offset, not a ratio"
   var unitRate = 1 * (BASE[result.dim][result.from] / BASE[result.dim][result.to])
-  var fixed = trimZeros(Number(unitRate).toFixed(decimalsFor(unitRate, result.dim)))
-  return "1 " + displayUnit(result.dim, result.from) + " = " + groupThousands(fixed) + " " + displayUnit(result.dim, result.to)
+  return "1 " + displayUnit(result.dim, result.from) + " = " + groupThousands(fixedString(unitRate, result.dim)) + " " + displayUnit(result.dim, result.to)
 }
