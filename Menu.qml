@@ -9,6 +9,7 @@ import qs.Ui
 import "MenuModel.js" as MenuModel
 import "Calc.js" as Calc
 import "Rates.js" as Rates
+import "Units.js" as Units
 
 Item {
   id: root
@@ -64,42 +65,50 @@ Item {
   // fetched in the background; the cached value keeps answering meanwhile.
   property var rates: ({})
   property string ratesDate: ""
+  property double ratesFetchedAt: 0
   property double ratesAttemptedAt: 0
 
   readonly property string ratesCachePath: (Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")) + "/omarchy-menu-calc/rates.json"
 
-  function todayStamp() {
+  function startOfToday() {
     var now = new Date()
-    var month = String(now.getMonth() + 1)
-    var day = String(now.getDate())
-    return now.getFullYear() + "-" + (month.length < 2 ? "0" + month : month) + "-" + (day.length < 2 ? "0" + day : day)
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   }
 
+  // Fresh means "fetched since midnight", not "feed dated today". The ECB only
+  // publishes on business days, so a weekend or holiday leaves the feed dated
+  // Friday; keying off that date would re-fetch every session for no new data.
   function ratesFresh() {
-    return root.ratesDate !== "" && root.ratesDate === root.todayStamp()
+    return root.ratesFetchedAt >= root.startOfToday()
   }
 
   function applyRates(text) {
     var data = null
     try { data = JSON.parse(String(text || "")) } catch (e) { return false }
-    if (!data || !data.rates) return false
+    if (!data) return false
+    // The cache file is an envelope; a bare feed is still accepted so a
+    // hand-written rates.json keeps working.
+    var feed = data.feed && data.feed.rates ? data.feed : data
+    if (!feed.rates) return false
+    var fetchedAt = Number(data.fetchedAt || 0)
     // A slow read must never overwrite a fresher snapshot.
-    if (root.ratesDate && String(data.date || "") < root.ratesDate) return false
+    if (root.ratesDate && String(feed.date || "") < root.ratesDate) return false
+    if (fetchedAt && fetchedAt < root.ratesFetchedAt) return false
     var map = ({ "USD": 1 })
-    for (var code in data.rates) {
-      var value = Number(data.rates[code])
+    for (var code in feed.rates) {
+      var value = Number(feed.rates[code])
       if (isFinite(value)) map[String(code).toUpperCase()] = value
     }
     root.rates = map
-    root.ratesDate = String(data.date || "")
+    root.ratesDate = String(feed.date || "")
+    if (fetchedAt) root.ratesFetchedAt = fetchedAt
     return true
   }
 
   function ensureRates() {
     if (root.ratesFresh()) return
-    // One attempt per session window, so a flat or unreachable feed cannot
-    // turn into a request per keystroke.
-    if (Date.now() - root.ratesAttemptedAt < 6 * 3600 * 1000) return
+    // A failed fetch retries in half an hour rather than on every keystroke.
+    if (Date.now() - root.ratesAttemptedAt < 30 * 60 * 1000) return
     root.ratesAttemptedAt = Date.now()
     ratesFetchProc.running = true
   }
@@ -107,7 +116,6 @@ Item {
   function currencyRow(money) {
     var rate = Rates.crossRate(root.rates, money.from, money.to)
     var pending = rate === null
-    var fromText = Rates.formatAmount(money.amount, money.from)
     return {
       itemId: "currency.result",
       disabled: pending,
@@ -119,11 +127,56 @@ Item {
       label: pending ? "Fetching exchange rates…" : Rates.formatAmount(money.amount * rate, money.to),
       target: "",
       detail: pending
-        ? fromText + " → " + money.to + "  ·  first lookup today"
-        : fromText + " → " + money.to + "  ·  ECB " + root.ratesDate + "  ·  Enter copies",
+        ? "fetching rates…"
+        : "ECB reference rate, " + root.ratesDate,
       path: "",
       childCount: 0,
       action: pending ? "" : "printf '%s' " + Util.shellQuote(Rates.plain(money.amount * rate, money.to)) + " | wl-copy",
+      provider: "",
+      score: 0,
+      section: ""
+    }
+  }
+
+  // Inline unit answers. Table-driven in Units.js; no network involved.
+  function unitRow(result) {
+    return {
+      itemId: "unit.result",
+      disabled: false,
+      kind: "action",
+      icon: "\uf0ec",
+      iconFont: "",
+      appIcon: "",
+      appId: "",
+      label: Units.formatValue(result.value, result.to, result.dim),
+      target: "",
+      detail: Units.rateLine(result),
+      path: "",
+      childCount: 0,
+      action: "printf '%s' " + Util.shellQuote(Units.plain(result.value, result.dim)) + " | wl-copy",
+      provider: "",
+      score: 0,
+      section: ""
+    }
+  }
+
+  // Shown dimmed when both sides are units but measure different things, so
+  // "1 km in ml" explains itself instead of silently matching nothing.
+  function unitMismatchRow(result) {
+    return {
+      itemId: "unit.mismatch",
+      disabled: true,
+      kind: "action",
+      icon: "\uf071",
+      iconFont: "",
+      appIcon: "",
+      appId: "",
+      label: "Incompatible units",
+      target: "",
+      detail: result.fromDim + " vs " + result.toDim,
+      path: "",
+      childCount: 0,
+      action: "",
       provider: "",
       score: 0,
       section: ""
@@ -925,13 +978,19 @@ Item {
       }
     }
 
-    // Inline answers. A currency conversion or an arithmetic result is pinned
-    // above the matches, so Enter copies it like any other action row.
+    // Inline answers. A currency conversion, a unit conversion, or an
+    // arithmetic result is pinned above the matches, so Enter copies it like
+    // any other action row.
     if (query) {
       var money = Rates.parseQuery(query)
+      var units = money ? null : Units.convert(Units.parseQuery(query))
       if (money) {
         rows = [root.currencyRow(money)].concat(rows)
         root.ensureRates()
+      } else if (units && units.mismatch) {
+        rows = [root.unitMismatchRow(units)].concat(rows)
+      } else if (units) {
+        rows = [root.unitRow(units)].concat(rows)
       } else {
         var calc = Calc.evaluate(query)
         if (calc) rows = [root.calcRow(calc, query)].concat(rows)
@@ -1315,7 +1374,8 @@ Item {
     command: ["sh", "-c",
       "mkdir -p \"$(dirname \"$1\")\" && " +
       "curl -sf --max-time 8 'https://api.frankfurter.dev/v1/latest?base=USD' -o \"$1.part\" && " +
-      "mv \"$1.part\" \"$1\" && cat \"$1\"",
+      "printf '{\"fetchedAt\":%s,\"feed\":%s}' \"$(date +%s)000\" \"$(cat \"$1.part\")\" > \"$1\" && " +
+      "rm -f \"$1.part\" && cat \"$1\"",
       "sh", root.ratesCachePath]
     stdout: SplitParser {
       onRead: function(data) { ratesFetchProc.collected += data + "\n" }

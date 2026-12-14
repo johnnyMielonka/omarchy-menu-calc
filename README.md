@@ -29,7 +29,38 @@ Thousands separators aren't understood either, so leave them out. `1.500` reads
 as one and a half, not fifteen hundred. Write `1500`, the way you would into
 any calculator.
 
-## A cursor, while I was in there
+## Money and units, same line
+
+The same box converts them. `<amount> <unit> to <unit>`, with `in` working
+wherever `to` does:
+
+```
+100 usd to eur     →  92,42 EUR
+1 km in mi         →  0.6214 mi
+100 c to f         →  212 °F
+1 tib to gib       →  1024 GiB
+```
+
+Currencies are the ECB's daily reference rates, and the row tells you which
+day's rates you're looking at. Units are pure arithmetic: length, mass, volume,
+area, time, data size and temperature, so no network is involved.
+
+A few things worth knowing:
+
+- Units resolve from context. `m` is metres before `ft` and minutes before `s`,
+  so `5 m in ft` is distance and `5 m in s` is time.
+- Ambiguity that can't be resolved that way gets no answer, not a guess.
+- `1 km in ml` is shown, greyed out, saying the two measure different things.
+  Mixing up your units is common enough that silence would just look broken.
+- Temperature is converted properly, offsets included. `0 c to f` is `32 °F`,
+  not `0`.
+- `KB` is 1000 bytes here. Use `KiB` for 1024.
+
+The first currency lookup of the day fetches the rates and caches them in
+`~/.cache/omarchy-menu-calc/rates.json`. One request per day, and if the fetch
+fails the cached numbers keep answering until it works.
+
+
 
 The search box had no cursor. Mistype one digit in a long sum and your only way
 out was deleting everything back to it. Now there's a blinking caret you can
@@ -72,13 +103,13 @@ The built-in menu comes straight back.
 
 There's nowhere to plug this in from the outside. The menu has no hook for
 "add a row based on what's being typed" and none for key handling, so the only
-way to build it was to copy Omarchy's menu and edit it. `Calc.js` and about 115
-lines of `Menu.qml` are mine. The other 2,000 or so lines are Omarchy's, taken
-from version 4.0.2.
+way to build it was to copy Omarchy's menu and edit it. `Calc.js`, `Rates.js`,
+`Units.js` and roughly 230 lines of `Menu.qml` are mine. Everything else is
+Omarchy's, taken from the menu shipped in 4.6.1.
 
 That has a real cost. **Installing this freezes your menu at that version.**
 When Omarchy improves its own menu, you won't see it here until I fork it
-again. If keeping up matters more to you than these two features, skip this.
+again. If keeping up matters more to you than these features, skip this.
 
 I'd rather these ended up in Omarchy itself, where no fork would be needed.
 Until then, here they are.
