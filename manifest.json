@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "ricardosuman.menu-calc",
   "name": "Menu Calc",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "ricardosuman",
   "license": "MIT",
-  "description": "The Omarchy menu with a Spotlight-style inline calculator and an editing caret in the search field.",
+  "description": "The Omarchy menu with a Spotlight-style inline calculator for sums, currencies and units.",
   "kinds": [
     "menu",
     "bar-widget"
