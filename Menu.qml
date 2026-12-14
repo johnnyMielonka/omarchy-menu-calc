@@ -126,9 +126,7 @@ Item {
       appId: "",
       label: pending ? "Fetching exchange rates…" : Rates.formatAmount(money.amount * rate, money.to),
       target: "",
-      detail: pending
-        ? "fetching rates…"
-        : "ECB reference rate, " + root.ratesDate,
+      detail: pending ? "fetching rates…" : "ECB · " + root.ratesDate,
       path: "",
       childCount: 0,
       action: pending ? "" : "printf '%s' " + Util.shellQuote(Rates.plain(money.amount * rate, money.to)) + " | wl-copy",

@@ -60,7 +60,7 @@ The first currency lookup of the day fetches the rates and caches them in
 `~/.cache/omarchy-menu-calc/rates.json`. One request per day, and if the fetch
 fails the cached numbers keep answering until it works.
 
-
+## A cursor, while I was in there
 
 The search box had no cursor. Mistype one digit in a long sum and your only way
 out was deleting everything back to it. Now there's a blinking caret you can

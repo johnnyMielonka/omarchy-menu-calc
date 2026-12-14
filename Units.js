@@ -29,7 +29,7 @@ var BASE = {
   },
   data: {
     "b": 1, "kb": 1000, "mb": 1000000, "gb": 1000000000, "tb": 1000000000000,
-    "kib": 1024, "mib": 1048576, "gib": 1073741824
+    "kib": 1024, "mib": 1048576, "gib": 1073741824, "tib": 1099511627776
   },
   area: {
     "m2": 1, "cm2": 0.0001, "km2": 1000000,
@@ -201,7 +201,7 @@ function trimZeros(fixed) {
 // Friendly rendering of the token: "m2" -> "m²", "c" -> "°C", "kib" -> "KiB".
 var DATA_LABEL = {
   b: "B", kb: "KB", mb: "MB", gb: "GB", tb: "TB",
-  kib: "KiB", mib: "MiB", gib: "GiB"
+  kib: "KiB", mib: "MiB", gib: "GiB", tib: "TiB"
 }
 
 function displayUnit(dim, unit) {
