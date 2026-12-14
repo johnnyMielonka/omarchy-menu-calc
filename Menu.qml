@@ -7,6 +7,8 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "MenuModel.js" as MenuModel
+import "Calc.js" as Calc
+import "Rates.js" as Rates
 
 Item {
   id: root
@@ -25,6 +27,8 @@ Item {
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
 
     if (payload.fontFamily) root.fontFamily = payload.fontFamily
+    // Warm the rate cache so the first conversion answers without waiting.
+    ratesReadProc.running = true
     // A shell that started mid-update may never have read the shipped menu
     // whole; reading it again here keeps the menu from opening empty.
     if (root.defaultMenuItems.length === 0) defaultMenuFile.reload()
@@ -52,6 +56,79 @@ Item {
   }
 
   function ping() { return "ok" }
+
+  // --- Inline currency conversion -------------------------------------------
+  // ECB reference rates, cached to disk and reused for the rest of the day.
+  // The feed publishes once per business day, so an hourly refresh would only
+  // ever return the numbers we already hold. A missing or stale snapshot is
+  // fetched in the background; the cached value keeps answering meanwhile.
+  property var rates: ({})
+  property string ratesDate: ""
+  property double ratesAttemptedAt: 0
+
+  readonly property string ratesCachePath: (Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")) + "/omarchy-menu-calc/rates.json"
+
+  function todayStamp() {
+    var now = new Date()
+    var month = String(now.getMonth() + 1)
+    var day = String(now.getDate())
+    return now.getFullYear() + "-" + (month.length < 2 ? "0" + month : month) + "-" + (day.length < 2 ? "0" + day : day)
+  }
+
+  function ratesFresh() {
+    return root.ratesDate !== "" && root.ratesDate === root.todayStamp()
+  }
+
+  function applyRates(text) {
+    var data = null
+    try { data = JSON.parse(String(text || "")) } catch (e) { return false }
+    if (!data || !data.rates) return false
+    // A slow read must never overwrite a fresher snapshot.
+    if (root.ratesDate && String(data.date || "") < root.ratesDate) return false
+    var map = ({ "USD": 1 })
+    for (var code in data.rates) {
+      var value = Number(data.rates[code])
+      if (isFinite(value)) map[String(code).toUpperCase()] = value
+    }
+    root.rates = map
+    root.ratesDate = String(data.date || "")
+    return true
+  }
+
+  function ensureRates() {
+    if (root.ratesFresh()) return
+    // One attempt per session window, so a flat or unreachable feed cannot
+    // turn into a request per keystroke.
+    if (Date.now() - root.ratesAttemptedAt < 6 * 3600 * 1000) return
+    root.ratesAttemptedAt = Date.now()
+    ratesFetchProc.running = true
+  }
+
+  function currencyRow(money) {
+    var rate = Rates.crossRate(root.rates, money.from, money.to)
+    var pending = rate === null
+    var fromText = Rates.formatAmount(money.amount, money.from)
+    return {
+      itemId: "currency.result",
+      disabled: pending,
+      kind: "action",
+      icon: "\uf155",
+      iconFont: "",
+      appIcon: "",
+      appId: "",
+      label: pending ? "Fetching exchange rates…" : Rates.formatAmount(money.amount * rate, money.to),
+      target: "",
+      detail: pending
+        ? fromText + " → " + money.to + "  ·  first lookup today"
+        : fromText + " → " + money.to + "  ·  ECB " + root.ratesDate + "  ·  Enter copies",
+      path: "",
+      childCount: 0,
+      action: pending ? "" : "printf '%s' " + Util.shellQuote(Rates.plain(money.amount * rate, money.to)) + " | wl-copy",
+      provider: "",
+      score: 0,
+      section: ""
+    }
+  }
 
   property string fontFamily: Style.font.menuFamily
   // JSONC menu definitions. The shell parses both at startup and merges
@@ -645,6 +722,30 @@ Item {
     return MenuModel.displayRow(root.items, root.itemOrder, root.checkedResults, root.disabledResults, entry, detail, score, section)
   }
 
+  // Spotlight-style inline answer. A search that parses as arithmetic gets its
+  // result pinned above the matches; Enter copies the number and closes the
+  // menu, like any other action row.
+  function calcRow(result, expression) {
+    return {
+      itemId: "calc.result",
+      disabled: false,
+      kind: "action",
+      icon: "\uf1ec",
+      iconFont: "",
+      appIcon: "",
+      appId: "",
+      label: result.text,
+      target: "",
+      detail: expression + "  ·  Enter copies",
+      path: "",
+      childCount: 0,
+      action: "printf '%s' " + Util.shellQuote(result.text) + " | wl-copy",
+      provider: "",
+      score: 0,
+      section: ""
+    }
+  }
+
   function rowSelectable(index) {
     if (index < 0 || index >= displayModel.count) return false
     return !displayModel.get(index).disabled
@@ -821,6 +922,19 @@ Item {
           if (aId > bId) return 1
           return 0
         })
+      }
+    }
+
+    // Inline answers. A currency conversion or an arithmetic result is pinned
+    // above the matches, so Enter copies it like any other action row.
+    if (query) {
+      var money = Rates.parseQuery(query)
+      if (money) {
+        rows = [root.currencyRow(money)].concat(rows)
+        root.ensureRates()
+      } else {
+        var calc = Calc.evaluate(query)
+        if (calc) rows = [root.calcRow(calc, query)].concat(rows)
       }
     }
 
@@ -1176,6 +1290,42 @@ Item {
     if (!root.rowSelectable(index)) return
     root.cursorActive = true
     root.selectedIndex = index
+  }
+
+  // Reads the cached ECB snapshot. A miss is silent: an absent file just means
+  // the next conversion triggers a fetch.
+  Process {
+    id: ratesReadProc
+    property string collected: ""
+    command: ["cat", root.ratesCachePath]
+    stdout: SplitParser {
+      onRead: function(data) { ratesReadProc.collected += data + "\n" }
+    }
+    onExited: {
+      if (ratesReadProc.collected) root.applyRates(ratesReadProc.collected)
+      ratesReadProc.collected = ""
+    }
+  }
+
+  // The only outbound request this plugin makes: one GET per day to the ECB
+  // reference feed, written to the cache and echoed back for immediate use.
+  Process {
+    id: ratesFetchProc
+    property string collected: ""
+    command: ["sh", "-c",
+      "mkdir -p \"$(dirname \"$1\")\" && " +
+      "curl -sf --max-time 8 'https://api.frankfurter.dev/v1/latest?base=USD' -o \"$1.part\" && " +
+      "mv \"$1.part\" \"$1\" && cat \"$1\"",
+      "sh", root.ratesCachePath]
+    stdout: SplitParser {
+      onRead: function(data) { ratesFetchProc.collected += data + "\n" }
+    }
+    onExited: {
+      if (ratesFetchProc.collected) root.applyRates(ratesFetchProc.collected)
+      ratesFetchProc.collected = ""
+      // Turn the pending row into the answer without another keystroke.
+      if (root.filterText.trim()) root.rebuildDisplay()
+    }
   }
 
   Process {
